@@ -1,0 +1,106 @@
+name: Playwright E2E Tests
+
+on:
+  # Manual trigger from the GitHub Actions UI.
+  workflow_dispatch:
+    inputs:
+      test_suite:
+        description: Test suite to execute
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - smoke
+          - regression
+
+  # Runs every day at 03:30 UTC, which is 09:00 AM IST.
+  schedule:
+    - cron: '30 3 * * *'
+
+permissions:
+  contents: read
+
+# Prevent overlapping scheduled runs from competing for the same external demo app.
+concurrency:
+  group: playwright-e2e-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  playwright:
+    name: Playwright E2E on Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      # Keep values in GitHub Secrets. Do not hardcode credentials in tests or workflow files.
+      BASE_URL: ${{ secrets.BASE_URL }}
+      USER_EMAIL: ${{ secrets.USER_EMAIL }}
+      USER_PASSWORD: ${{ secrets.USER_PASSWORD }}
+
+      # Optional secrets for additional negative-user coverage.
+      LOCKED_OUT_USER_EMAIL: ${{ secrets.LOCKED_OUT_USER_EMAIL }}
+      LOCKED_OUT_USER_PASSWORD: ${{ secrets.LOCKED_OUT_USER_PASSWORD }}
+      CI: true
+
+    steps:
+      # Pull the repository code into the runner.
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Install Node.js and enable npm dependency caching for faster repeat runs.
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # npm ci installs exactly what is in package-lock.json and is recommended for CI.
+      - name: Install npm dependencies
+        run: npm ci
+
+      # Install the browser used by playwright.config.js plus Linux system dependencies.
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      # Fail early with a clear message when required secrets are not configured.
+      - name: Validate required secrets
+        shell: bash
+        run: |
+          test -n "$BASE_URL" || (echo "Missing GitHub secret: BASE_URL" && exit 1)
+          test -n "$USER_EMAIL" || (echo "Missing GitHub secret: USER_EMAIL" && exit 1)
+          test -n "$USER_PASSWORD" || (echo "Missing GitHub secret: USER_PASSWORD" && exit 1)
+
+      # Execute all tests for scheduled runs, or the selected suite for manual runs.
+      - name: Run Playwright tests
+        shell: bash
+        run: |
+          SUITE="${{ github.event.inputs.test_suite }}"
+
+          if [ "$SUITE" = "smoke" ]; then
+            npm run test:smoke
+          elif [ "$SUITE" = "regression" ]; then
+            npm run test:regression
+          else
+            npm run test:ci
+          fi
+
+      # Upload the HTML report for every run, even when tests fail.
+      - name: Upload Playwright HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-html-report
+          path: playwright-report/
+          retention-days: 14
+          if-no-files-found: error
+
+      # Upload screenshots, videos, and traces only when available.
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-failure-artifacts
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore
